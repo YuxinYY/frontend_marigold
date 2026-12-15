@@ -22,7 +22,14 @@ Browser -> /api/v1/cloudmr/* on local Open WebUI -> shared Brain API -> AgentCor
 - The complete Brain response (actions, data, citations and toolCalls), not just reply text.
 - Typed browser API functions in `src/lib/apis/cloudmr/index.ts`.
 
-The existing CloudMR experiment panels are STILL preview components. This change does
+The sidebar's **Brain chat** page at `/cloudmr/brain` now supports linking, chat,
+file selection and uploads, parameter forms, validation, explicit approvals, job monitoring,
+and CAMRIE-to-MRO preparation. Enable automatic preparation before submitting CAMRIE.
+The MRO step still requires review of the sampling/Fourier conventions and a separate approval.
+CAMRIE's live validator checks setup structure. Arbitrary file-content inspection remains
+limited to the existing backend's capabilities.
+
+The original CloudMR experiment panels are still preview components. This change does
 not silently connect the normal OpenAI chat-completions route, add a model provider,
 implement file uploads/download resolution, or make placeholder buttons operational.
 The next UI change must call the new client and apply the returned structured actions.
@@ -38,15 +45,17 @@ dependency is added.
    replacing the API ID with the shared Brain endpoint. Keep Open WebUI authentication enabled.
 2. Export those variables in the shells starting the servers. The Vite proxy and Python
    server must share the same backend URL. Never put Brain credentials in a `VITE_*` variable.
-3. After installing the project's normal backend/frontend dependencies, run the Python
+3. After installing backend dependencies (`backend/requirements-slim.txt`) and frontend
+   dependencies, create the local data directory and export a long random `WEBUI_SECRET_KEY`.
+   Set `DATA_DIR` to that directory and `DATABASE_URL` to its absolute SQLite URL. Then run the Python
    server with one worker (from the repository root):
 
    ```bash
-   PYTHONPATH=backend uvicorn open_webui.main:app --host 127.0.0.1 --port 8080 --workers 1
+   USE_SLIM_DOCKER=true PYTHONPATH=backend uvicorn open_webui.main:app --host 127.0.0.1 --port 8080 --workers 1
    ```
 
 4. In a second shell, run `npm run dev -- --host 127.0.0.1 --port 5173` and sign into
-   Open WebUI. The CloudMR linking UI still needs wiring; use the API client below for integration.
+   Open WebUI. Open **Brain chat** in the sidebar and link your Brain account.
 
 Normal `npm run dev` proxies `/api` to Open WebUI. Do NOT change WEBUI_BACKEND_URL to
 Brain: Open WebUI's own authentication, chat database and API format are different.

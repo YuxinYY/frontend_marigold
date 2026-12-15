@@ -30,11 +30,12 @@ export type ApprovalAction = 'submit_camrie_simulation' | 'submit_mroptimum_job'
     | 'apply_setup_correction' | 'resubmit_job';
 
 async function request<T>(token: string, path: string, method = 'GET', body?: unknown): Promise<T> {
+    const multipart = body instanceof FormData;
     const response = await fetch('/api/v1/cloudmr' + path, {
         method,
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${token}`, ...(multipart ? {} : {'Content-Type': 'application/json'}) },
         credentials: 'same-origin',
-        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+        ...(body === undefined ? {} : { body: multipart ? body : JSON.stringify(body) })
     });
     const result = await response.json();
     if (!response.ok) {
@@ -68,3 +69,12 @@ export const getBrainJob = (token: string, id: string) => {
         throw new Error('invalid_job_id');
     return request<Record<string, unknown>>(token, '/jobs/' + encodeURIComponent(id));
 };
+
+
+export function uploadBrainFile(token: string, app: CloudMRApp, file: File) {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ id: string; filename: string; size: number }>(
+        token, '/files?app=' + app, 'POST', form
+    );
+}

@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -298,6 +299,70 @@ class BrainAdapter:
         # No OpenAI conversion that would discard the workflow contract.
         return response
 
+    async def upload(self, owner, app, file):
+        conn = self._connection(owner)
+        name = file.filename or ''
+        suffixes = ('.dat',) if app == 'mroptimum' else ('.seq', '.mtrk', '.zip')
+        if not re.fullmatch(r'[^/\\\x00-\x1f\x7f]{1,255}', name) or not name.lower().endswith(suffixes):
+            raise AdapterError('unsupported_filename')
+        if not file.size:
+            raise AdapterError('empty_file')
+        if app == 'mroptimum' and file.size > 256 * 1024 * 1024:
+            raise AdapterError('input_exceeds_validation_budget', 413)
+
+        # Brain needs the digest before it can allocate the multipart upload.
+        part_size = 10 * 1024 * 1024
+        digest = hashlib.md5(usedforsecurity=False)
+        while block := await file.read(part_size):
+            digest.update(block)
+        await file.seek(0)
+        if self._connection(owner) is not conn:
+            raise AdapterError('brain_account_changed', 409)
+        init = await self._request(
+            'POST', '/api/upload_initiate', token=conn.token,
+            body={'filename': name, 'filetype': 'application/octet-stream', 'filesize': file.size,
+                  'filemd5': digest.hexdigest(), 'cloudapp_name': APP_NAMES[app]},
+        )
+        if not isinstance(init, dict) or not isinstance(init.get('response'), dict):
+            raise AdapterError('invalid_upload_response', 502)
+        identifier = init['response'].get('id')
+        urls = init.get('partUrls')
+        if (not identifier or not init.get('uploadId') or not init.get('Key')
+                or not isinstance(urls, list) or len(urls) != math.ceil(file.size / part_size)):
+            raise AdapterError('invalid_upload_response', 502)
+
+        # Use a separate transport so no Brain headers or signed URLs enter client request logs.
+        parts = []
+        try:
+            async with httpx.AsyncHTTPTransport() as storage:
+                for number, url in enumerate(urls, 1):
+                    target = urlsplit(url)
+                    if target.scheme != 'https' or not re.fullmatch(
+                        r'(?:[a-z0-9.-]+\.)?s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com', target.hostname or ''
+                    ):
+                        raise AdapterError('invalid_upload_destination', 502)
+                    request = httpx.Request('PUT', url, content=await file.read(part_size))
+                    request.extensions['timeout'] = httpx.Timeout(120, connect=10).as_dict()
+                    response = await storage.handle_async_request(request)
+                    try:
+                        if not response.is_success or not response.headers.get('etag'):
+                            raise AdapterError('upload_part_failed', 502)
+                        parts.append({'partNumber': number, 'etag': response.headers['etag']})
+                    finally:
+                        await response.aclose()
+        except (ValueError, TypeError, httpx.HTTPError, httpx.InvalidURL):
+            raise AdapterError('upload_part_failed', 502) from None
+
+        result = await self._request(
+            'POST', '/api/upload_finalize', token=conn.token,
+            body={'uploadId': init['uploadId'], 'Key': init['Key'], 'parts': parts},
+        )
+        if not isinstance(result, dict) or result.get('message') != 'Upload completed successfully':
+            raise AdapterError('upload_not_confirmed', 502)
+        if self._connection(owner) is not conn:
+            raise AdapterError('brain_account_changed', 409)
+        return {'id': identifier, 'filename': name, 'size': file.size}
+
     async def files(self, owner, app):
         conn = self._connection(owner)
         rows = await self._request('GET', '/api/data', token=conn.token, params={'cloudapp_name': APP_NAMES[app]})
@@ -306,8 +371,10 @@ class BrainAdapter:
         return {
             'files': [
                 {k: row[k] for k in ('id', 'filename', 'size', 'format', 'filetype') if k in row}
-                for row in rows
-                if isinstance(row, dict)
+                for row in sorted(
+                    (item for item in rows if isinstance(item, dict)),
+                    key=lambda item: str(item.get('created_at') or ''), reverse=True,
+                )
             ]
         }
 

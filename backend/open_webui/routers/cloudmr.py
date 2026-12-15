@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -83,6 +83,16 @@ async def chat(form: ChatRequest, user=Depends(get_verified_user), adapter=Depen
 @router.post('/approvals')
 async def approve(form: ApprovalRequest, user=Depends(get_verified_user), adapter=Depends(get_adapter)):
     return await invoke(adapter.approve(user.id, form))
+
+
+@router.post('/files')
+async def upload(
+    app: Literal['camrie', 'mroptimum'],
+    file: UploadFile,
+    user=Depends(get_verified_user),
+    adapter=Depends(get_adapter),
+):
+    return await invoke(adapter.upload(user.id, app, file))
 
 
 @router.get('/files')

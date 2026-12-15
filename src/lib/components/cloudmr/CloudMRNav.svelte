@@ -46,9 +46,16 @@
 		<span>{$i18n.t('Home')}</span>
 	</a>
 
+	<a class={itemClass(path === '/cloudmr/brain')} href="/cloudmr/brain" on:click={close}>
+		<WorkflowIcon type={MODULE_ORDER[0]} className="size-4" />
+		<span>Brain chat</span>
+	</a>
+
 	{#each MODULE_ORDER as id (id)}
 		<a
-			class="{itemClass(activeWorkflow === id)} {modelsLoaded ? '' : 'pointer-events-none opacity-50'}"
+			class="{itemClass(activeWorkflow === id)} {modelsLoaded
+				? ''
+				: 'pointer-events-none opacity-50'}"
 			href={workflowHref(id, modelAvailable)}
 			aria-disabled={!modelsLoaded}
 			on:click={close}
