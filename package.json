@@ -71,6 +71,8 @@
 		"@internationalized/date": "^3.12.4",
 		"@joplin/turndown-plugin-gfm": "^1.0.62",
 		"@mediapipe/tasks-vision": "^0.10.17",
+		"@modelcontextprotocol/client": "^2.5.0",
+		"@modelcontextprotocol/core": "^2.5.0",
 		"@modelcontextprotocol/ext-apps": "2.0.4",
 		"@novnc/novnc": "^1.7.0",
 		"@pixiv/three-vrm": "3.5.5",

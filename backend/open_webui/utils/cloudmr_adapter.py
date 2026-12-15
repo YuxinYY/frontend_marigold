@@ -250,7 +250,9 @@ class BrainAdapter:
             'computingUnitId': form.context.computingUnitId,
             'setupRevision': form.context.setupRevision,
         }
-        if form.context.selectedFileIds or form.action == 'submit_mroptimum_job':
+        # Filename submissions bind their filenames in setup. Prepared MRO
+        # requests additionally bind registered IDs, as supplied by the approval card.
+        if form.context.selectedFileIds and form.action != 'submit_camrie_simulation':
             body['fileIds'] = form.context.selectedFileIds
         async with conn.lock:
             conn.grants = {k: v for k, v in conn.grants.items() if v.expires_at > time.time()}

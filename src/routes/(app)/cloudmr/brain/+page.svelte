@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { onMount, tick, onDestroy } from 'svelte';
+	import { get } from 'svelte/store';
+	import { user } from '$lib/stores';
 	import ExperimentParameters from '$lib/components/cloudmr/ExperimentParameters.svelte';
 	import CloudMRPage from '$lib/components/cloudmr/CloudMRPage.svelte';
 	import {
@@ -63,14 +65,69 @@
 	type Role = keyof typeof roles;
 	const mroRoles: Role[] = ['signal_file_id', 'noise_file_id'];
 	const camrieRoles: Role[] = ['sequence_id', 'field_id'];
+	let pages: Partial<Record<BrainPageContext['appId'], BrainPageContext>> = {};
+	const storageKey = () => 'cloudmr-brain-workspace:' + get(user)?.id;
+	function remember() {
+		if (!sessionId || !get(user)?.id) return;
+		pages[context.appId] = structuredClone({ ...context, jobId: jobId || null });
+		try {
+			const encoded = JSON.stringify({ sessionId, active: context.appId, pages });
+			// Page snapshots contain IDs and settings. Keep credentials, signed URLs and
+			// approval proofs out of browser persistence, including advanced JSON input.
+			if (
+				encoded.length < 128 * 1024 &&
+				!/https?:\/\/|"(?:password|token|secret|signature|submissionApproval|correctionApproval|resubmissionApproval)"\s*:/i.test(
+					encoded
+				)
+			)
+				sessionStorage.setItem(storageKey(), encoded);
+			else sessionStorage.removeItem(storageKey());
+		} catch {
+			/* A disabled/full session store must not prevent a tool request. */
+		}
+	}
+	function restore(saved: string | null) {
+		if (!saved) return;
+		try {
+			const state = JSON.parse(saved);
+			if (
+				typeof state.sessionId !== 'string' ||
+				!state.pages ||
+				!['central', 'camrie', 'mroptimum'].includes(state.active)
+			)
+				return;
+			const restored: typeof pages = {};
+			for (const appId of ['central', 'camrie', 'mroptimum'] as const) {
+				const page = state.pages[appId];
+				if (
+					page?.appId === appId &&
+					page.setup &&
+					typeof page.setup === 'object' &&
+					!Array.isArray(page.setup)
+				)
+					restored[appId] = page;
+			}
+			if (!restored[state.active as BrainPageContext['appId']]) return;
+			pages = restored;
+			sessionId = state.sessionId;
+			setPage(structuredClone(pages[state.active as BrainPageContext['appId']]!));
+		} catch {
+			/* Ignore an invalid saved page. */
+		}
+	}
 	function setPage(next: BrainPageContext) {
 		uploadStatus = '';
 		context = next;
+		jobId = next.jobId ?? '';
 		draft = pretty(next.setup);
 		review = null;
 		validationId = '';
 	}
 	function reset() {
+		pages = {};
+		try {
+			sessionStorage.removeItem(storageKey());
+		} catch {}
 		chainSource = '';
 		chainEnabled = false;
 		clearTimeout(monitor);
@@ -97,15 +154,22 @@
 			}
 			error = code;
 		} finally {
+			remember();
 			busy = false;
 		}
 	}
 	onMount(() => {
+		let saved: string | null = null;
+		try {
+			if (get(user)?.id) saved = sessionStorage.getItem(storageKey());
+		} catch {}
 		reset();
+		restore(saved);
 		void run(async () => {
 			const status = await getBrainConnection(token());
 			configured = status.configured;
 			linked = status.linked;
+			if (linked && context.appId !== 'central') await catalogue(context.appId);
 		});
 	});
 	function connect() {
@@ -131,11 +195,17 @@
 	}
 	function choose(app: BrainPageContext['appId']) {
 		return run(async () => {
+			pages[context.appId] = structuredClone(snapshot());
 			jobId = '';
 			files = [];
 			units = [];
 			if (app === 'central') {
 				setPage({ appId: app, page: 'jobs', setup: {} });
+				return;
+			}
+			if (pages[app]) {
+				setPage(structuredClone(pages[app]!));
+				await catalogue(app);
 				return;
 			}
 			setPage({
@@ -182,7 +252,7 @@
 		}
 		if (!setup || Array.isArray(setup) || typeof setup !== 'object')
 			throw new Error('Settings must be a JSON object.');
-		return { ...context, setup };
+		return { ...context, setup, jobId: jobId || null };
 	}
 	function selected(page: BrainPageContext, role: Role) {
 		const value = page.setup[role];
@@ -260,11 +330,33 @@
 		draft = pretty(setup);
 		edit();
 	}
+	function validateCurrentSetup() {
+		try {
+			const page = snapshot();
+			if (
+				page.appId === 'mroptimum' &&
+				!page.setup.task &&
+				!page.setup.validationProfile &&
+				!(page.setup.signal_file_id && page.setup.noise_file_id)
+			) {
+				error =
+					'No MRO input files are selected. Prepare inputs from your completed CAMRIE job, or select signal and noise files.';
+				return;
+			}
+			void send('Validate this setup and its inputs. Explain any issues. Do not submit.');
+		} catch (e) {
+			error = e instanceof Error ? e.message : 'Check experiment settings.';
+		}
+	}
 	function hasRows(value: unknown) {
 		return Array.isArray(value) && value.length > 0;
 	}
 	async function receive(reply: BrainResponse) {
 		const data = reply.data ?? {};
+		if (reply.toolCalls?.some((call) => call.error === 'approval_payload_mismatch')) {
+			error =
+				'Approval did not match the requested setup. No job was submitted. Click Review submission again to request a fresh approval.';
+		}
 		const repairs = Array.isArray(data.repairWorkflows) ? data.repairWorkflows : [];
 		for (const r of repairs)
 			if (r.workflow?.workflowId) context = { ...context, workflowId: r.workflow.workflowId };
@@ -278,6 +370,7 @@
 			const rows = data[key];
 			if (Array.isArray(rows) && rows.at(-1)?.jobId) {
 				jobId = rows.at(-1).jobId;
+				context = { ...context, jobId };
 				if (key === 'camrieSubmissions' && chainEnabled) chainSource = jobId;
 				watchJob = jobId;
 				clearTimeout(monitor);
@@ -366,7 +459,7 @@
 				setup,
 				selectedFileIds: Array.isArray(card.fileIds) ? card.fileIds : [],
 				computingUnitId: typeof card.computingUnitId === 'string' ? card.computingUnitId : null,
-				setupRevision: Number(card.setupRevision ?? 1)
+				setupRevision: typeof card.setupRevision === 'number' ? card.setupRevision : null
 			}
 		};
 	}
@@ -609,11 +702,7 @@
 							>
 						</details>
 						<div class="flex gap-2">
-							<button
-								on:click={() =>
-									send('Validate this setup and its inputs. Explain any issues. Do not submit.')}
-								>Validate setup</button
-							>
+							<button on:click={validateCurrentSetup}>Validate setup</button>
 							{#if validationId}<button
 									on:click={() =>
 										send(
@@ -652,27 +741,29 @@
 							'job'
 						)}>Check job</button
 				>
-				<label
-					><input type="checkbox" bind:checked={chainEnabled} />Prepare MRO inputs automatically
-					when my CAMRIE job completes</label
-				>
-				<select aria-label="Handoff noise source" bind:value={noiseSource}
-					><option value="synthetic">Synthetic demo noise</option><option value="file"
-						>My compatible noise file</option
-					></select
-				>
-				{#if noiseSource === 'synthetic'}<label
-						>Relative noise standard deviation<input
-							type="number"
-							min="0.000001"
-							step="any"
-							bind:value={relativeStd}
-						/></label
-					><label>Noise seed<input type="number" min="0" step="1" bind:value={seed} /></label
-					>{:else}<input aria-label="Noise file ID" bind:value={noiseId} />{/if}
-				<button disabled={!jobId} on:click={() => send(handoffMessage(jobId), 'handoff')}
-					>Prepare MRO inputs</button
-				>
+				{#if context.appId !== 'mroptimum'}
+					<label
+						><input type="checkbox" bind:checked={chainEnabled} />Prepare MRO inputs automatically
+						when my CAMRIE job completes</label
+					>
+					<select aria-label="Handoff noise source" bind:value={noiseSource}
+						><option value="synthetic">Synthetic demo noise</option><option value="file"
+							>My compatible noise file</option
+						></select
+					>
+					{#if noiseSource === 'synthetic'}<label
+							>Relative noise standard deviation<input
+								type="number"
+								min="0.000001"
+								step="any"
+								bind:value={relativeStd}
+							/></label
+						><label>Noise seed<input type="number" min="0" step="1" bind:value={seed} /></label
+						>{:else}<input aria-label="Noise file ID" bind:value={noiseId} />{/if}
+					<button disabled={!jobId} on:click={() => send(handoffMessage(jobId), 'handoff')}
+						>Prepare MRO inputs</button
+					>
+				{/if}
 			</div>
 			<div
 				bind:this={transcript}
